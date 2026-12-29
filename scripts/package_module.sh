@@ -8,6 +8,10 @@ NATIVE_BUILD="${1:-$ROOT/build-native}"
 OUT_ZIP="${2:-$ROOT/build-module/ReShade-Android-Module-v1.0.0.zip}"
 STAGE="$ROOT/build-module/stage"
 
+# Resolve the output path to an absolute path before we cd into the staging dir.
+mkdir -p "$(dirname "$OUT_ZIP")"
+OUT_ZIP="$(cd "$(dirname "$OUT_ZIP")" && pwd)/$(basename "$OUT_ZIP")"
+
 ZYGISK_SO="$NATIVE_BUILD/libzygisk_reshade.so"
 if [ ! -f "$ZYGISK_SO" ]; then
     echo "[module] missing $ZYGISK_SO (build the zygisk_reshade target first)" >&2
