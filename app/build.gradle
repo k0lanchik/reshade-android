@@ -1,0 +1,101 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystoreFile = System.getenv("KEYSTORE_FILE")
+def hasReleaseKeystore = keystoreFile != null && !keystoreFile.trim().isEmpty() && file(keystoreFile).exists()
+
+android {
+    namespace 'com.reshade.android.manager'
+    compileSdk 34
+    buildToolsVersion "34.0.0"
+
+    defaultConfig {
+        applicationId "com.reshade.android.manager"
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(keystoreFile)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            } else {
+                // Fallback so forks without signing secrets still get an installable APK.
+                signingConfig signingConfigs.debug
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig false
+    }
+
+    androidResources {
+        // The shader database and module zip are injected as assets from the repo root.
+        noCompress 'zip'
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// The workflow builds libreshade_android.so and ReShade-Android-Module.zip first
+// and copies them into app/src/main/jniLibs and app/src/main/assets. Fail early
+// with a clear message if those staging steps were skipped.
+tasks.register('checkStagedArtifacts') {
+    doLast {
+        def lib = file('src/main/jniLibs/arm64-v8a/libreshade_android.so')
+        def mod = file('src/main/assets/ReShade-Android-Module.zip')
+        if (!lib.exists()) {
+            throw new GradleException("Missing ${lib}. Build the native core with CMake and copy libreshade_android.so first.")
+        }
+        if (!mod.exists()) {
+            throw new GradleException("Missing ${mod}. Package the Zygisk module and copy it first.")
+        }
+        if (lib.length() < 100000) {
+            throw new GradleException("${lib} looks like a stub (${lib.length()} bytes); rebuild the native core.")
+        }
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'checkStagedArtifacts'
+}

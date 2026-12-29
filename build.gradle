@@ -1,0 +1,6 @@
+// Top-level Gradle build for the Android ReShade Manager application.
+// The native graphics core is built separately by CMake (see .github/workflows/build.yml)
+// and staged into app/src/main/jniLibs before :app:assembleRelease is invoked.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

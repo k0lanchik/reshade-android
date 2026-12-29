@@ -1,0 +1,6 @@
+id=reshade_android
+name=ReShade Android (GLES 3.x)
+version=v1.0.0
+versionCode=1
+author=k0lanchik
+description=OpenGL ES ReShade-like post-processing injector with ImGui touch overlay. Select target games in the ReShade Manager app, then reboot after install/update.

@@ -1,0 +1,21 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Native CMake build outputs
+build-native/
+build-module/
+build-overlay-java/
+
+# Artifacts staged into the app module by CI (generated, not committed)
+app/src/main/jniLibs/
+app/src/main/assets/ReShade-Android-Module.zip
+
+# Signing material - never commit keystores
+*.jks
+*.keystore
+signing/
