@@ -222,12 +222,16 @@ endif()
 add_library(reshade_core STATIC
     src/core/log.cpp
     src/core/config.cpp
+    src/core/image.cpp
     src/core/fx_compiler.cpp
     src/core/engine.cpp
     src/core/ui.cpp
     src/android/overlay.cpp
 )
-target_include_directories(reshade_core PUBLIC src)
+target_include_directories(reshade_core
+    PUBLIC src
+    PRIVATE third_party/stb
+)
 target_link_libraries(reshade_core
     PUBLIC
         reshadefx
