@@ -368,6 +368,8 @@ set_target_properties(VkLayer_reshade_android PROPERTIES
 
 # Stage static FX assets in the build tree (configure-time copy avoids
 # concurrent POST_BUILD copies racing between the two shared targets).
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/shaders DESTINATION ${CMAKE_BINARY_DIR}/reshade)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/textures DESTINATION ${CMAKE_BINARY_DIR}/reshade)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/presets DESTINATION ${CMAKE_BINARY_DIR}/reshade)
+foreach(_asset_dir shaders textures presets)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_asset_dir})
+        file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/${_asset_dir} DESTINATION ${CMAKE_BINARY_DIR}/reshade)
+    endif()
+endforeach()
