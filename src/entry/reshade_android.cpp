@@ -39,14 +39,17 @@ std::string find_library_dir() {
     if (!maps) return {};
     std::string line;
     while (std::getline(maps, line)) {
-        if (line.find("libreshade_android.so") == std::string::npos) continue;
-        size_t slash = line.find_last_of('/');
-        if (slash == std::string::npos) continue;
-        std::string path = line.substr(slash);
+        const size_t marker = line.find("libreshade_android.so");
+        if (marker == std::string::npos) continue;
+        // The maps path is the first '/'-containing field; all preceding fields
+        // (address, perms, offset, dev, inode) never contain a slash.
+        const size_t path_start = line.find('/');
+        if (path_start == std::string::npos || path_start > marker) continue;
+        std::string path = line.substr(path_start);
         if (path.size() > 10 && path.compare(path.size() - 10, 10, " (deleted)") == 0) {
             path.erase(path.size() - 10);
         }
-        slash = path.find_last_of('/');
+        const size_t slash = path.find_last_of('/');
         if (slash == std::string::npos) continue;
         return path.substr(0, slash);
     }
@@ -91,11 +94,46 @@ JavaVM *query_java_vm() {
     return vm;
 }
 
+bool app_classpath_mapped() {
+    // JNI_GetCreatedJavaVMs() exposes the VM while ART is still inside
+    // JNI_CreateJavaVM(). Attaching a native thread at that point trips
+    // CHECK(runtime->IsStarted()) and aborts the process. ART only maps the
+    // application's base.apk once Runtime::Start() has returned and the app
+    // class loader is being initialized, so use that as a safe readiness gate.
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) return false;
+    std::string line;
+    while (std::getline(maps, line)) {
+        if (line.find("/data/app/") != std::string::npos && line.find(".apk") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void wait_for_vm_and_bootstrap() {
     // LD_PRELOAD / wrap.sh path: the ART runtime creates the JavaVM shortly
     // after loading the preloaded libraries, so poll for a few seconds.
     for (int i = 0; i < 300; ++i) {
         if (JavaVM *vm = query_java_vm()) {
+            const auto vm_seen = std::chrono::steady_clock::now();
+            RA_LOGI("bootstrap: JavaVM %p created, waiting for ART startup", static_cast<void *>(vm));
+            // Wait until the app classpath is mapped (runtime started and the
+            // main thread is running Java code) or a generous timeout expires.
+            for (;;) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - vm_seen).count();
+                if (app_classpath_mapped()) {
+                    RA_LOGI("bootstrap: ART app classpath mapped after %lld ms", static_cast<long long>(elapsed));
+                    break;
+                }
+                if (elapsed >= 3000) {
+                    RA_LOGW("bootstrap: app classpath not mapped after %lld ms, proceeding",
+                            static_cast<long long>(elapsed));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
             bootstrap_with_vm(vm);
             return;
         }
@@ -105,6 +143,9 @@ void wait_for_vm_and_bootstrap() {
 }
 
 __attribute__((constructor)) static void reshade_android_constructor() {
+    // If loaded through LD_PRELOAD / wrap.sh, do not leak the preload into shell
+    // helpers and other child processes spawned by the host app.
+    unsetenv("LD_PRELOAD");
     // Logging is safe to initialize here and is required before any RA_LOG*.
     ra::log_init();
     RA_LOGI("libreshade_android.so constructor (version %s)", RESHADE_ANDROID_VERSION);

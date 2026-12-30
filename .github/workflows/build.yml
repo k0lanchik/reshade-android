@@ -18,7 +18,7 @@ env:
   ANDROID_API: 34
   BUILD_TOOLS: 34.0.0
   NDK_VERSION: 27.2.12479018
-  MODULE_ZIP_NAME: ReShade-Android-Module-v1.0.0.zip
+  MODULE_ZIP_NAME: ReShade-Android-Module-v1.0.1.zip
 
 jobs:
   build:
@@ -116,7 +116,7 @@ jobs:
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS/apksigner"
           "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
           mkdir -p dist
-          cp "$APK_SRC" "dist/ReShade-Manager-v1.0.0.apk"
+          cp "$APK_SRC" "dist/ReShade-Manager-v1.0.1.apk"
           cp "build-module/$MODULE_ZIP_NAME" dist/
           cp build-native/libreshade_android.so dist/
           cp build-native/libzygisk_reshade.so dist/
@@ -126,7 +126,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: reshade-android-v1.0.0
+          name: reshade-android-v1.0.1
           path: dist/*
           if-no-files-found: error
 

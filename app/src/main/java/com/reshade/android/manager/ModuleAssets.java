@@ -27,7 +27,7 @@ import java.util.zip.ZipInputStream;
 /** Helpers for the bundled shader database, Zygisk module zip and public exports. */
 final class ModuleAssets {
     static final String MODULE_ZIP_ASSET = "ReShade-Android-Module.zip";
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "1.0.1";
     static final String MODULE_ID = "reshade_android";
     static final String MODULE_DIR = "/data/adb/modules/" + MODULE_ID;
 

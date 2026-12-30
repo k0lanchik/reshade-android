@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NATIVE_BUILD="${1:-$ROOT/build-native}"
-OUT_ZIP="${2:-$ROOT/build-module/ReShade-Android-Module-v1.0.0.zip}"
+OUT_ZIP="${2:-$ROOT/build-module/ReShade-Android-Module-v1.0.1.zip}"
 STAGE="$ROOT/build-module/stage"
 
 # Resolve the output path to an absolute path before we cd into the staging dir.

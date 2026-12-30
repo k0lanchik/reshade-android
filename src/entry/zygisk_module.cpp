@@ -52,6 +52,7 @@ constexpr char kPackMagic[8] = {'R', 'S', 'H', 'A', 'P', 'K', '1', '\0'};
 //     uint8  data[data_len]
 constexpr uint32_t kMaxEntrySize = 16 * 1024 * 1024;
 constexpr uint32_t kMaxEntries = 4096;
+constexpr size_t kMaxAssetPackSize = 32 * 1024 * 1024;
 
 std::string strip_process_suffix(std::string name) {
     const size_t colon = name.find(':');
@@ -80,30 +81,6 @@ std::string read_targets_from_module_dir(int dir_fd) {
     }
     close(fd);
     return data;
-}
-
-bool read_exact(int fd, void *dst, size_t len) {
-    uint8_t *out = static_cast<uint8_t *>(dst);
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = read(fd, out + done, len - done);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        if (n == 0) return false;
-        done += static_cast<size_t>(n);
-    }
-    return true;
-}
-
-uint16_t load_u16(const uint8_t *p) {
-    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
-}
-
-uint32_t load_u32(const uint8_t *p) {
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
 bool make_dirs_for_file(const std::string &path) {
@@ -143,11 +120,60 @@ std::string sanitize_entry_path(const std::string &rel) {
     return rel;
 }
 
-// Extracts reshade_assets.pack into <app_data_dir>/files/reshade. Runs in the
-// specialized app process (app uid), so all created files are readable and
+uint16_t load_u16(const uint8_t *p) {
+    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+}
+
+uint32_t load_u32(const uint8_t *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+// Reads reshade_assets.pack into memory while the module directory fd is still
+// usable in preAppSpecialize. Keeping the payload in our own process memory is
+// independent from fd sanitization (exemptFd is not implemented consistently
+// across Zygisk implementations).
+std::vector<uint8_t> read_asset_pack_from_module(int dir_fd) {
+    std::vector<uint8_t> data;
+    if (dir_fd < 0) return data;
+    int fd = openat(dir_fd, "reshade_assets.pack", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        RA_LOGW("zygisk: reshade_assets.pack is missing from the module");
+        return data;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || static_cast<size_t>(st.st_size) > kMaxAssetPackSize) {
+        RA_LOGW("zygisk: reshade_assets.pack has an invalid size (%lld)", static_cast<long long>(st.st_size));
+        close(fd);
+        return data;
+    }
+    data.resize(static_cast<size_t>(st.st_size));
+    size_t done = 0;
+    while (done < data.size()) {
+        ssize_t n = read(fd, data.data() + done, data.size() - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            RA_LOGW("zygisk: failed to read reshade_assets.pack: %s", strerror(errno));
+            close(fd);
+            data.clear();
+            return data;
+        }
+        if (n == 0) break;
+        done += static_cast<size_t>(n);
+    }
+    close(fd);
+    if (done != data.size()) {
+        RA_LOGW("zygisk: short read on reshade_assets.pack (%zu/%zu)", done, data.size());
+        data.clear();
+    }
+    return data;
+}
+
+// Extracts the in-memory asset pack into <app_data_dir>/files/reshade. Runs in
+// the specialized app process (app uid), so all created files are readable and
 // writable by the engine with no further permission fixes.
-bool extract_asset_pack(int fd, const std::string &app_data_dir) {
-    if (fd < 0) return false;
+bool extract_asset_pack(const std::vector<uint8_t> &data, const std::string &app_data_dir) {
+    if (data.empty()) return false;
     std::string base = app_data_dir;
     while (base.size() > 1 && base.back() == '/') base.pop_back();
     const std::string files_dir = base + "/files";
@@ -156,31 +182,35 @@ bool extract_asset_pack(int fd, const std::string &app_data_dir) {
 
     std::string current;
     if (read_small_file(stamp_path, current) && current == RESHADE_ANDROID_VERSION) {
-        close(fd);
         return true;
     }
 
     if (!ra::make_dirs(reshade_dir)) {
         RA_LOGW("zygisk: cannot create %s: %s", reshade_dir.c_str(), strerror(errno));
-        close(fd);
         return false;
     }
 
+    size_t pos = 0;
+    auto take = [&](void *dst, size_t len) -> bool {
+        if (len > data.size() - pos) return false;
+        std::memcpy(dst, data.data() + pos, len);
+        pos += len;
+        return true;
+    };
+
     char magic[8];
-    if (!read_exact(fd, magic, sizeof(magic)) || std::memcmp(magic, kPackMagic, sizeof(magic)) != 0) {
+    if (!take(magic, sizeof(magic)) || std::memcmp(magic, kPackMagic, sizeof(magic)) != 0) {
         RA_LOGE("zygisk: invalid reshade_assets.pack header");
-        close(fd);
         return false;
     }
     uint8_t count_buf[4];
-    if (!read_exact(fd, count_buf, sizeof(count_buf))) {
-        close(fd);
+    if (!take(count_buf, sizeof(count_buf))) {
+        RA_LOGW("zygisk: truncated reshade_assets.pack header");
         return false;
     }
     const uint32_t count = load_u32(count_buf);
     if (count > kMaxEntries) {
         RA_LOGE("zygisk: asset pack has too many entries (%u)", count);
-        close(fd);
         return false;
     }
 
@@ -188,99 +218,67 @@ bool extract_asset_pack(int fd, const std::string &app_data_dir) {
     uint32_t extracted = 0;
     for (uint32_t i = 0; i < count; ++i) {
         uint8_t len_buf[2];
-        if (!read_exact(fd, len_buf, sizeof(len_buf))) {
+        if (!take(len_buf, sizeof(len_buf))) {
             ok = false;
             break;
         }
         const uint16_t path_len = load_u16(len_buf);
-        if (path_len == 0 || path_len > 1024) {
+        if (path_len == 0 || path_len > 1024 || path_len > data.size() - pos) {
             ok = false;
             break;
         }
-        std::string rel(path_len, '\0');
-        if (!read_exact(fd, &rel[0], path_len)) {
-            ok = false;
-            break;
-        }
+        std::string rel(reinterpret_cast<const char *>(data.data() + pos), path_len);
+        pos += path_len;
         uint8_t size_buf[4];
-        if (!read_exact(fd, size_buf, sizeof(size_buf))) {
+        if (!take(size_buf, sizeof(size_buf))) {
             ok = false;
             break;
         }
         const uint32_t data_len = load_u32(size_buf);
-        if (data_len > kMaxEntrySize) {
+        if (data_len > kMaxEntrySize || data_len > data.size() - pos) {
             ok = false;
             break;
         }
         rel = sanitize_entry_path(rel);
         if (rel.empty()) {
             ok = false;
-            break;
+            pos += data_len;
+            continue;
         }
         const std::string dst = reshade_dir + "/" + rel;
         if (!make_dirs_for_file(dst)) {
             ok = false;
-            // Skip the payload bytes and continue with the next entry.
-            uint32_t remaining = data_len;
-            char sink[4096];
-            while (remaining > 0) {
-                const size_t chunk = remaining < sizeof(sink) ? remaining : sizeof(sink);
-                if (!read_exact(fd, sink, chunk)) {
-                    remaining = 0;
-                    ok = false;
-                    break;
-                }
-                remaining -= static_cast<uint32_t>(chunk);
-            }
+            pos += data_len;
             continue;
         }
         int out = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         if (out < 0) {
             RA_LOGW("zygisk: cannot write %s: %s", dst.c_str(), strerror(errno));
             ok = false;
-            uint32_t remaining = data_len;
-            char sink[4096];
-            while (remaining > 0) {
-                const size_t chunk = remaining < sizeof(sink) ? remaining : sizeof(sink);
-                if (!read_exact(fd, sink, chunk)) break;
-                remaining -= static_cast<uint32_t>(chunk);
-            }
+            pos += data_len;
             continue;
         }
-        uint32_t remaining = data_len;
-        char buf[16384];
+        const uint8_t *payload = data.data() + pos;
+        size_t off = 0;
         bool entry_ok = true;
-        while (remaining > 0) {
-            const size_t chunk = remaining < sizeof(buf) ? remaining : sizeof(buf);
-            if (!read_exact(fd, buf, chunk)) {
+        while (off < data_len) {
+            ssize_t w = write(out, payload + off, data_len - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
                 entry_ok = false;
                 break;
             }
-            size_t off = 0;
-            while (off < chunk) {
-                ssize_t w = write(out, buf + off, chunk - off);
-                if (w < 0) {
-                    if (errno == EINTR) continue;
-                    entry_ok = false;
-                    break;
-                }
-                off += static_cast<size_t>(w);
-            }
-            if (!entry_ok) break;
-            remaining -= static_cast<uint32_t>(chunk);
+            off += static_cast<size_t>(w);
         }
         fchmod(out, 0644);
         close(out);
+        pos += data_len;
         if (!entry_ok) {
             ok = false;
-            // The stream is still positioned correctly only if the whole entry
-            // was consumed; otherwise abort to avoid writing garbage.
-            if (remaining > 0) break;
         } else {
             ++extracted;
         }
     }
-    close(fd);
     if (ok) {
         write_small_file(stamp_path, RESHADE_ANDROID_VERSION);
         RA_LOGI("zygisk: staged %u asset files into %s", extracted, reshade_dir.c_str());
@@ -302,7 +300,7 @@ public:
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
         inject_ = false;
         package_.clear();
-        asset_fd_ = -1;
+        assets_.clear();
         if (!api_ || !env_ || !args || !args->nice_name) return;
 
         const char *utf = env_->GetStringUTFChars(args->nice_name, nullptr);
@@ -325,19 +323,9 @@ public:
             return;
         }
 
-        // Open the asset pack while the module directory is still accessible
-        // and ask Zygisk to preserve the descriptor across specialization.
-        int pack_fd = openat(dir_fd, "reshade_assets.pack", O_RDONLY | O_CLOEXEC);
-        if (pack_fd >= 0) {
-            if (api_->exemptFd(pack_fd)) {
-                asset_fd_ = pack_fd;
-            } else {
-                RA_LOGW("zygisk: exemptFd failed, asset pack will not be staged");
-                close(pack_fd);
-            }
-        } else {
-            RA_LOGW("zygisk: reshade_assets.pack is missing from the module");
-        }
+        // Read the asset pack into our own memory while the module directory is
+        // still accessible; it is written into the app sandbox after specialize.
+        assets_ = read_asset_pack_from_module(dir_fd);
         close(dir_fd);
 
         inject_ = true;
@@ -345,9 +333,10 @@ public:
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *args) override {
-        const int asset_fd = asset_fd_;
-        asset_fd_ = -1;
-        if (!inject_) return;
+        if (!inject_) {
+            assets_.clear();
+            return;
+        }
 
         ra::log_init();
         RA_LOGI("zygisk: injecting ReShade into %s (pid=%d)", package_.c_str(), static_cast<int>(getpid()));
@@ -362,7 +351,7 @@ public:
         }
 
         // Extract the shader database into this app's private files directory.
-        if (asset_fd >= 0) {
+        if (!assets_.empty()) {
             std::string data_dir;
             if (env && args && args->app_data_dir) {
                 const char *p = env->GetStringUTFChars(args->app_data_dir, nullptr);
@@ -372,12 +361,12 @@ public:
                 }
             }
             if (!data_dir.empty()) {
-                extract_asset_pack(asset_fd, data_dir);
-                // extract_asset_pack always closes the descriptor.
+                extract_asset_pack(assets_, data_dir);
             } else {
-                close(asset_fd);
                 RA_LOGW("zygisk: app_data_dir unavailable, cannot stage assets");
             }
+            assets_.clear();
+            assets_.shrink_to_fit();
         }
 
         // Install the inline EGL/GLES hooks in the specialized process. ShadowHook
@@ -401,7 +390,7 @@ private:
     JNIEnv *env_ = nullptr;
     JavaVM *vm_ = nullptr;
     bool inject_ = false;
-    int asset_fd_ = -1;
+    std::vector<uint8_t> assets_;
     std::string package_;
 };
 

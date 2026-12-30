@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(reshade_android VERSION 1.0.0 LANGUAGES C CXX ASM)
+project(reshade_android VERSION 1.0.1 LANGUAGES C CXX ASM)
 
 if(NOT ANDROID)
     message(FATAL_ERROR "ReShade Android must be cross-compiled with the Android NDK toolchain (arm64-v8a, NDK r27).")
@@ -22,7 +22,7 @@ set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG -g0")
 
 add_compile_definitions(
     VK_NO_PROTOTYPES
-    RESHADE_ANDROID_VERSION="1.0.0"
+    RESHADE_ANDROID_VERSION="1.0.1"
 )
 
 add_compile_options(
@@ -175,6 +175,11 @@ file(GLOB SHADOWHOOK_SOURCES
     ${SH_ROOT}/third_party/lss/*.c
 )
 list(FILTER SHADOWHOOK_SOURCES EXCLUDE REGEX "/sh_jni\\.c$")
+# Do not fail shadowhook_init() when the bionic linker hook is unsupported
+# (Android 16/17): only address-based hooks on already loaded GL libraries are used.
+list(APPEND SHADOWHOOK_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/gl/shadowhook_compat.c)
+set_source_files_properties(${SH_ROOT}/shadowhook.c
+    PROPERTIES COMPILE_DEFINITIONS "sh_linker_init=ra_shadowhook_linker_init_skip")
 add_library(shadowhook STATIC ${SHADOWHOOK_SOURCES})
 target_include_directories(shadowhook
     PUBLIC ${SH_ROOT}/include

@@ -154,7 +154,7 @@ bool load_and_register_overlay(JNIEnv *env, jclass *outClass) {
     static const JNINativeMethod methods[] = {
         {const_cast<char *>("nativeToggleMenu"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jni_toggle_menu)},
         {const_cast<char *>("nativeIsMenuVisible"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jni_is_menu_visible)},
-        {const_cast<char *>("nativeTouch"), const_cast<char *>("(IFFF)V"), reinterpret_cast<void *>(jni_touch)},
+        {const_cast<char *>("nativeTouch"), const_cast<char *>("(IIFF)V"), reinterpret_cast<void *>(jni_touch)},
         {const_cast<char *>("nativeClearTouches"), const_cast<char *>("()V"), reinterpret_cast<void *>(jni_clear_touches)},
     };
     if (env->RegisterNatives(controllerClass, methods, sizeof(methods) / sizeof(methods[0])) != 0) {
@@ -205,10 +205,10 @@ void overlay_worker(JavaVM *vm, std::string moduleDir, bool zygisk) {
         }
         if (application) break;
         ++attempts;
-        if (attempts % 100 == 0) {
-            RA_LOGI("overlay: waiting for Application object (%d s)", attempts / 10);
+        if (attempts % 500 == 0) {
+            RA_LOGI("overlay: waiting for Application object (%d s)", attempts / 50);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (!application) {
         RA_LOGE("overlay: no Application object, aborting");

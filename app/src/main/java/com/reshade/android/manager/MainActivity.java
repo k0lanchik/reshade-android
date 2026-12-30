@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     private int scannedAppCount = 0;
 
     private TextView statusRootValue;
+    private TextView statusRootManagerValue;
     private TextView statusZygiskValue;
     private TextView statusModuleValue;
     private TextView statusStorageValue;
@@ -271,6 +272,7 @@ public class MainActivity extends Activity {
     private void buildStatusCard(LinearLayout root) {
         LinearLayout card = addCard(root, "Состояние системы");
         statusRootValue = addStatusRow(card, "Root", "проверка…", COLOR_TEXT_DIM);
+        statusRootManagerValue = addStatusRow(card, "Root-менеджер", "проверка…", COLOR_TEXT_DIM);
         statusZygiskValue = addStatusRow(card, "Zygisk", "проверка…", COLOR_TEXT_DIM);
         statusModuleValue = addStatusRow(card, "Zygisk-модуль", "проверка…", COLOR_TEXT_DIM);
         statusStorageValue = addStatusRow(card, "Доступ к /sdcard", "проверка…", COLOR_TEXT_DIM);
@@ -399,7 +401,7 @@ public class MainActivity extends Activity {
         String guide = ""
                 + "Zygisk (root)\n"
                 + "1. Нажмите «Установить / обновить Zygisk-модуль» и перезагрузите устройство.\n"
-                + "2. Включите Zygisk в Magisk (Настройки → Zygisk) или используйте Zygisk Next.\n"
+                + "2. Включите Zygisk в Magisk (Настройки → Zygisk), а на KernelSU/APatch установите и включите Zygisk Next.\n"
                 + "3. Отметьте игру в списке выше. При старте игры модуль сам скопирует встроенные шейдеры и текстуры в её приватную папку files/reshade — разрешения на доступ к памяти игре не нужны.\n"
                 + "4. В игре нажмите плавающую кнопку «FX» справа сверху или проведите тремя пальцами. Меню ImGui: включение ReShade, эффекты (Vibrance, CAS, SMAA, Bloom), ползунки uniform-переменных, FPS, Reload shaders, Save config. Касания при открытом меню перехватываются, при закрытом — уходят игре.\n"
                 + "5. Настройки сохраняются в files/reshade/reshade.ini внутри игры. Дополнительные .fx можно положить в /sdcard/ReShade/Shaders (если у игры есть доступ к памяти) или в files/reshade/Shaders игры.\n\n"
@@ -446,26 +448,69 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 boolean root = RootShell.isRootAvailable();
-                String magisk = "";
+                String rootManager = "";
+                String zygiskDetail = "";
                 int zygisk = -1;
                 boolean installed = false;
                 boolean disabled = false;
                 boolean removing = false;
                 String moduleVersion = "";
                 if (root) {
-                    RootShell.Result mv = RootShell.run("(magisk -v 2>/dev/null || magisk -V 2>/dev/null) | head -n 1");
-                    magisk = mv.trimmed();
+                    RootShell.Result rm = RootShell.run(
+                            "if command -v magisk >/dev/null 2>&1; then "
+                                    + "printf 'Magisk '; magisk -v 2>/dev/null | head -n 1; "
+                                    + "elif [ -x /data/adb/ksu/bin/ksud ]; then "
+                                    + "printf 'KernelSU '; /data/adb/ksu/bin/ksud -V 2>/dev/null | head -n 1; "
+                                    + "elif command -v ksud >/dev/null 2>&1; then "
+                                    + "printf 'KernelSU '; ksud -V 2>/dev/null | head -n 1; "
+                                    + "elif command -v apd >/dev/null 2>&1; then "
+                                    + "printf 'APatch '; apd -V 2>/dev/null | head -n 1; "
+                                    + "else echo 'root (менеджер неизвестен)'; fi");
+                    rootManager = rm.trimmed().replace('\n', ' ').replace('\r', ' ').trim();
+                    if (rootManager.isEmpty()) rootManager = "root (менеджер неизвестен)";
 
+                    // Zygisk can be built into Magisk or provided by Zygisk Next
+                    // (required on KernelSU and APatch).
                     RootShell.Result z = RootShell.run(
-                            "magisk --sqlite \"SELECT value FROM settings WHERE key='zygisk'\" 2>/dev/null || true");
-                    String zo = z.trimmed();
-                    if (zo.equals("1") || zo.endsWith("\n1")) zygisk = 1;
-                    else if (zo.equals("0") || zo.endsWith("\n0")) zygisk = 0;
-                    if (zygisk == -1) {
-                        RootShell.Result alt = RootShell.run(
-                                "([ -d /data/adb/modules/zygisksu ] || [ -d /data/adb/modules/rezygisk ] "
-                                        + "|| [ -d /data/adb/modules/zygisk_next ]) && echo 1 || echo 0");
-                        if ("1".equals(alt.trimmed())) zygisk = 1;
+                            "echo \"builtin:$(if command -v magisk >/dev/null 2>&1; then "
+                                    + "magisk --sqlite \"SELECT value FROM settings WHERE key='zygisk'\" "
+                                    + "2>/dev/null | tail -n 1 | tr -d '\\r\\n'; fi)\"; "
+                                    + "for d in /data/adb/modules/zygisksu /data/adb/modules/rezygisk "
+                                    + "/data/adb/modules/zygisk_next; do "
+                                    + "if [ -d \"$d\" ]; then "
+                                    + "st=active; [ -f \"$d/disable\" ] && st=disabled; "
+                                    + "[ -f \"$d/remove\" ] && st=remove; "
+                                    + "ver=$(grep -m1 '^version=' \"$d/module.prop\" 2>/dev/null "
+                                    + "| cut -d= -f2- | tr -d '\\r\\n'); "
+                                    + "echo \"next:$st:$ver\"; break; fi; done");
+                    String builtinZygisk = "";
+                    String nextState = "";
+                    String nextVersion = "";
+                    for (String line : z.output.split("\\r?\\n")) {
+                        String t = line.trim();
+                        if (t.startsWith("builtin:")) {
+                            builtinZygisk = t.substring("builtin:".length()).trim();
+                        } else if (t.startsWith("next:")) {
+                            String[] parts = t.split(":", 3);
+                            if (parts.length >= 2) nextState = parts[1].trim();
+                            if (parts.length >= 3) nextVersion = parts[2].trim();
+                        }
+                    }
+                    if ("active".equals(nextState)) {
+                        zygisk = 1;
+                        zygiskDetail = "Zygisk Next" + (nextVersion.isEmpty() ? "" : " " + nextVersion);
+                    } else if ("disabled".equals(nextState) || "remove".equals(nextState)) {
+                        zygisk = 0;
+                        zygiskDetail = "Zygisk Next " + ("disabled".equals(nextState) ? "отключён" : "помечен на удаление");
+                    } else if ("1".equals(builtinZygisk)) {
+                        zygisk = 1;
+                        zygiskDetail = "встроенный Zygisk (Magisk)";
+                    } else if ("0".equals(builtinZygisk)) {
+                        zygisk = 0;
+                        zygiskDetail = "выключен в Magisk";
+                    } else if (rootManager.startsWith("KernelSU") || rootManager.startsWith("APatch")) {
+                        zygisk = 0;
+                        zygiskDetail = "Zygisk Next не установлен";
                     }
 
                     RootShell.Result mr = RootShell.run(
@@ -484,7 +529,8 @@ public class MainActivity extends Activity {
                     }
                 }
                 final boolean fRoot = root;
-                final String fMagisk = magisk;
+                final String fRootManager = rootManager;
+                final String fZygiskDetail = zygiskDetail;
                 final int fZygisk = zygisk;
                 final boolean fInstalled = installed;
                 final boolean fDisabled = disabled;
@@ -493,15 +539,15 @@ public class MainActivity extends Activity {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
-                        applyStatus(fRoot, fMagisk, fZygisk, fInstalled, fDisabled, fRemoving, fVersion);
+                        applyStatus(fRoot, fRootManager, fZygisk, fZygiskDetail, fInstalled, fDisabled, fRemoving, fVersion);
                     }
                 });
             }
         });
     }
 
-    private void applyStatus(boolean root, String magisk, int zygisk, boolean installed,
-                             boolean disabled, boolean removing, String moduleVersion) {
+    private void applyStatus(boolean root, String rootManager, int zygisk, String zygiskDetail,
+                             boolean installed, boolean disabled, boolean removing, String moduleVersion) {
         rootAvailable = root;
         moduleInstalled = installed;
         moduleDisabled = disabled;
@@ -509,6 +555,16 @@ public class MainActivity extends Activity {
 
         statusRootValue.setText(root ? "✅ доступен" : "❌ не обнаружен");
         statusRootValue.setTextColor(root ? COLOR_SUCCESS : COLOR_DANGER);
+        if (root && rootManager != null && !rootManager.isEmpty()) {
+            statusRootManagerValue.setText(rootManager);
+            statusRootManagerValue.setTextColor(COLOR_SUCCESS);
+        } else if (root) {
+            statusRootManagerValue.setText("❓ не определён");
+            statusRootManagerValue.setTextColor(COLOR_WARNING);
+        } else {
+            statusRootManagerValue.setText("—");
+            statusRootManagerValue.setTextColor(COLOR_TEXT_DIM);
+        }
 
         if (!root) {
             statusZygiskValue.setText("—");
@@ -516,7 +572,7 @@ public class MainActivity extends Activity {
             statusModuleValue.setText("—");
             statusModuleValue.setTextColor(COLOR_TEXT_DIM);
             statusSummary.setText("Root не обнаружен: доступны экспорт модуля/библиотеки и развёртывание шейдеров. "
-                    + "Для автоматической Zygisk-инъекции нужен root (Magisk / KernelSU / APatch) с включённым Zygisk.");
+                    + "Для автоматической Zygisk-инъекции нужен root (Magisk + Zygisk либо KernelSU/APatch + Zygisk Next).");
             statusSummary.setTextColor(COLOR_WARNING);
             return;
         }
@@ -554,13 +610,20 @@ public class MainActivity extends Activity {
         } else if (disabled || removing) {
             sb.append("Модуль отключён или помечен на удаление. Нажмите «Установить / обновить», затем перезагрузите устройство.");
         } else if (zygisk == 0) {
-            sb.append("Модуль установлен, но Zygisk выключен. Включите Zygisk в настройках Magisk и перезагрузите устройство.");
+            if (zygiskDetail != null && zygiskDetail.contains("не установлен")) {
+                sb.append("Модуль установлен, но Zygisk Next не найден. Установите и включите Zygisk Next (KernelSU/APatch) либо включите Zygisk в Magisk и перезагрузите устройство.");
+            } else {
+                sb.append("Модуль установлен, но Zygisk выключен (")
+                        .append(zygiskDetail == null || zygiskDetail.isEmpty() ? "проверьте настройки" : zygiskDetail)
+                        .append("). Включите Zygisk и перезагрузите устройство.");
+            }
         } else if (zygisk == 1) {
             sb.append("Всё готово: выберите игры в списке и запустите их. После установки или обновления модуля нужна перезагрузка.");
         } else {
-            sb.append("Модуль установлен. Убедитесь, что Zygisk включён (Magisk → Настройки → Zygisk), и перезагрузите устройство после установки.");
+            sb.append("Модуль установлен. Убедитесь, что Zygisk включён (Magisk → Настройки → Zygisk либо Zygisk Next), и перезагрузите устройство после установки.");
         }
-        if (!magisk.isEmpty()) sb.append(" Magisk: ").append(magisk).append('.');
+        if (rootManager != null && !rootManager.isEmpty()) sb.append(" Root: ").append(rootManager).append('.');
+        if (zygiskDetail != null && !zygiskDetail.isEmpty()) sb.append(" Zygisk: ").append(zygiskDetail).append('.');
         statusSummary.setText(sb.toString());
         statusSummary.setTextColor(COLOR_TEXT_DIM);
     }

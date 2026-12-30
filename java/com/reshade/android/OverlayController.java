@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -47,6 +48,7 @@ public final class OverlayController {
     private static final int ACTION_CANCEL = 3;
     private static final int ACTION_POINTER_DOWN = 5;
     private static final int ACTION_POINTER_UP = 6;
+    private static final String TAG = "ReShadeAndroid";
 
     private static boolean installed = false;
     private static Handler mainHandler = null;
@@ -119,6 +121,8 @@ public final class OverlayController {
         });
 
         Activity existing = findCurrentActivity();
+        Log.i(TAG, "OverlayController installed, existingActivity=" + existing
+                + " density=" + density);
         if (existing != null) attachToActivity(existing);
 
         mainHandler.postDelayed(new Runnable() {
@@ -216,7 +220,9 @@ public final class OverlayController {
                 content.addView(button, params);
                 floatingButton = button;
                 buttonParent = new WeakReference<FrameLayout>(content);
-            } catch (Throwable ignored) {
+                Log.i(TAG, "OverlayController attached FX button to " + activity.getClass().getName());
+            } catch (Throwable t) {
+                Log.w(TAG, "OverlayController failed to add FX button", t);
             }
         }
     }
@@ -253,15 +259,22 @@ public final class OverlayController {
         return handler instanceof TouchInvocationHandler;
     }
 
-    private static void toggleMenuFromJava() {
+    private static boolean toggleMenuState() {
         boolean open;
         try {
             open = nativeToggleMenu();
         } catch (Throwable t) {
-            return;
+            Log.w(TAG, "OverlayController nativeToggleMenu failed", t);
+            return menuOpen;
         }
+        Log.i(TAG, "OverlayController toggled menu: open=" + open);
         menuOpen = open;
         if (!menuOpen) nativeClearTouches();
+        return open;
+    }
+
+    private static void toggleMenuFromJava() {
+        toggleMenuState();
         resetGesture();
     }
 
@@ -335,18 +348,39 @@ public final class OverlayController {
         }
     }
 
+    private static boolean isTouchOnFloatingButton(Activity activity, MotionEvent ev) {
+        FloatingButton button = floatingButton;
+        if (button == null || button.getParent() == null || activity == null) return false;
+        if (activity.getWindow() == null) return false;
+        View decor = activity.getWindow().getDecorView();
+        if (decor == null) return false;
+        int[] buttonLoc = new int[2];
+        int[] decorLoc = new int[2];
+        try {
+            button.getLocationOnScreen(buttonLoc);
+            decor.getLocationOnScreen(decorLoc);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        int index = ev.getActionIndex();
+        if (index < 0 || index >= ev.getPointerCount()) index = 0;
+        float sx = decorLoc[0] + ev.getX(index);
+        float sy = decorLoc[1] + ev.getY(index);
+        return sx >= buttonLoc[0] && sx < buttonLoc[0] + button.getWidth()
+                && sy >= buttonLoc[1] && sy < buttonLoc[1] + button.getHeight();
+    }
+
     /** Returns true when the event must not reach the game. */
     private static boolean interceptTouch(MotionEvent ev, Activity activity, Window.Callback original) {
         syncMenuState();
         int masked = ev.getActionMasked();
         int count = ev.getPointerCount();
 
-        if (menuOpen) {
-            forwardTouchToNative(ev, activity);
-            return true;
-        }
-
         if (masked == ACTION_DOWN) {
+            if (menuOpen) {
+                forwardTouchToNative(ev, activity);
+                return true;
+            }
             resetGesture();
             return false;
         }
@@ -356,7 +390,13 @@ public final class OverlayController {
             swipeHandled = false;
             gestureBaseX = pointerCentroidX(ev, 3);
             gestureBaseY = pointerCentroidY(ev, 3);
-            sendCancelToGame(original, ev);
+            if (menuOpen) {
+                // Drop any partial single-finger ImGui interaction before the
+                // three-finger gesture closes the menu.
+                nativeClearTouches();
+            } else {
+                sendCancelToGame(original, ev);
+            }
             return true;
         }
 
@@ -371,7 +411,10 @@ public final class OverlayController {
                 float threshold = Math.max(48.0f * density, 0.08f * Math.min(width, height));
                 if (Math.abs(dx) >= threshold || Math.abs(dy) >= threshold) {
                     swipeHandled = true;
-                    toggleMenuFromJava();
+                    // Toggle once per gesture; keep multiTouchTracking active so
+                    // remaining MOVE/pointer events are swallowed until all
+                    // pointers are lifted.
+                    toggleMenuState();
                     // Consume the rest of this gesture so the game does not see
                     // a partial touch sequence.
                     return true;
@@ -384,16 +427,30 @@ public final class OverlayController {
             return true;
         }
 
+        if (menuOpen) {
+            forwardTouchToNative(ev, activity);
+            return true;
+        }
+
         return false;
     }
 
     private static final class TouchInvocationHandler implements InvocationHandler {
         private final Window.Callback original;
         private final WeakReference<Activity> activityRef;
+        private boolean buttonTouchActive = false;
 
         TouchInvocationHandler(Window.Callback original, Activity activity) {
             this.original = original;
             this.activityRef = new WeakReference<Activity>(activity);
+        }
+
+        private Object forwardToOriginal(Method method, Object[] args) throws Throwable {
+            try {
+                return method.invoke(original, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
         }
 
         @Override
@@ -403,17 +460,29 @@ public final class OverlayController {
                 MotionEvent ev = (MotionEvent) args[0];
                 Activity activity = activityRef.get();
                 try {
-                    if (activity != null && interceptTouch(ev, activity, original)) {
-                        return Boolean.TRUE;
+                    if (activity != null) {
+                        int masked = ev.getActionMasked();
+                        if (buttonTouchActive) {
+                            if (masked == ACTION_UP || masked == ACTION_CANCEL) {
+                                buttonTouchActive = false;
+                            }
+                            // The floating button is an Android View above the
+                            // GL surface and must keep receiving its own touch
+                            // stream even while the ImGui menu is open.
+                            return forwardToOriginal(method, args);
+                        }
+                        if (masked == ACTION_DOWN && isTouchOnFloatingButton(activity, ev)) {
+                            buttonTouchActive = true;
+                            return forwardToOriginal(method, args);
+                        }
+                        if (interceptTouch(ev, activity, original)) {
+                            return Boolean.TRUE;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
             }
-            try {
-                return method.invoke(original, args);
-            } catch (InvocationTargetException e) {
-                throw e.getCause();
-            }
+            return forwardToOriginal(method, args);
         }
     }
 

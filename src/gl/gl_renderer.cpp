@@ -1008,13 +1008,20 @@ bool ensure_sized_resources(ContextState &s, int newWidth, int newHeight, bool p
         }
 
         // Depth texture + color/depth blit target used for the initial capture copy.
+        // The capture FBO's depth renderbuffer is DEPTH24_STENCIL8, and GLES
+        // requires source/destination depth formats to match for blits, so try a
+        // matching DEPTH24_STENCIL8 texture first (sampled as plain depth via
+        // NEAREST filtering). Depth-only formats remain as fallbacks.
         struct DepthCandidate {
             GLenum internal;
+            GLenum format;
             GLenum type;
+            GLenum attachment;
         };
         const DepthCandidate depthCandidates[] = {
-            {GL_DEPTH_COMPONENT24, GL_UNSIGNED_INT},
-            {GL_DEPTH_COMPONENT16, GL_UNSIGNED_SHORT},
+            {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, GL_DEPTH_STENCIL_ATTACHMENT},
+            {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_DEPTH_ATTACHMENT},
+            {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, GL_DEPTH_ATTACHMENT},
         };
         for (const auto &dc : depthCandidates) {
             GLuint dt = 0;
@@ -1026,13 +1033,13 @@ bool ensure_sized_resources(ContextState &s, int newWidth, int newHeight, bool p
             g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
             g_gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-            g_gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(dc.internal), w, h, 0, GL_DEPTH_COMPONENT, dc.type,
+            g_gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(dc.internal), w, h, 0, dc.format, dc.type,
                             nullptr);
 
             g_gl.GenFramebuffers(1, &blitFbo);
             g_gl.BindFramebuffer(GL_FRAMEBUFFER, blitFbo);
             g_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex[0], 0);
-            g_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, dt, 0);
+            g_gl.FramebufferTexture2D(GL_FRAMEBUFFER, dc.attachment, GL_TEXTURE_2D, dt, 0);
             g_gl.DrawBuffers(1, &att);
             if (check_fbo_complete_bound()) {
                 depthTex = dt;

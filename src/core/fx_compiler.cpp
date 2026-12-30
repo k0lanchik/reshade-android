@@ -296,17 +296,27 @@ bool compile_glsl_to_spirv(bool vertexStage, const std::string &glsl, const std:
     glslang::TShader shader(stage);
     const char *src = glsl.c_str();
     shader.setStrings(&src, 1);
-    shader.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 450);
+    shader.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100);
     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_0);
     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_0);
-    shader.setSourceEntryPoint("main");
     if (!shader.parse(GetDefaultResources(), 450, false, EShMsgDefault)) {
         error = "glslang failed for " + debugName + ": " + shader.getInfoLog();
         return false;
     }
+    // Linking is mandatory before SPIR-V generation: it resolves implicitly
+    // sized arrays (including built-in blocks) and validates the single stage.
+    // Skipping it can leave unsized array types in the module, which makes
+    // glslang emit SPV_EXT_descriptor_indexing / RuntimeDescriptorArrayEXT for
+    // otherwise trivial shaders and breaks SPIRV-Cross GLSL ES output.
+    glslang::TProgram program;
+    program.addShader(&shader);
+    if (!program.link(EShMsgDefault)) {
+        error = "glslang link failed for " + debugName + ": " + program.getInfoLog();
+        return false;
+    }
     std::vector<uint32_t> words;
     spv::SpvBuildLogger logger;
-    glslang::GlslangToSpv(*shader.getIntermediate(), words, &logger);
+    glslang::GlslangToSpv(*program.getIntermediate(stage), words, &logger);
     if (words.empty()) {
         error = "glslang produced no SPIR-V for " + debugName + ": " + logger.getAllMessages();
         return false;
